@@ -1,0 +1,289 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Dodger — 避開掉落方塊</title>
+  <style>
+    :root { --bg:#0f1225; --panel:#1a1f3a; --accent:#7dd3fc; --good:#4ade80; --bad:#f87171; --text:#e5e7eb; }
+    * { box-sizing: border-box; }
+    body { margin:0; font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Noto Sans TC, Arial; background: var(--bg); color: var(--text); display:flex; align-items:center; justify-content:center; min-height:100vh; }
+    .wrap { width: min(92vw, 860px); }
+    .card { background: linear-gradient(180deg, #141834, #0f1330 60%); border:1px solid #263056; border-radius:20px; box-shadow: 0 10px 30px rgba(0,0,0,.35); overflow:hidden; }
+    header { display:flex; align-items:center; justify-content:space-between; padding:14px 16px; border-bottom:1px solid #263056; }
+    header h1 { font-size: 18px; margin:0; letter-spacing:.5px; }
+    .controls { display:flex; gap:8px; }
+    button { appearance:none; border:1px solid #334155; background:#111827; color:#e5e7eb; padding:8px 12px; border-radius:10px; cursor:pointer; font-weight:600; }
+    button:hover { filter:brightness(1.1); }
+    button.primary { border-color:#0891b2; background:#0c4a6e; }
+    button.danger { border-color:#991b1b; background:#7f1d1d; }
+    main { display:grid; grid-template-columns: 1fr 280px; gap:12px; padding:12px; }
+    @media (max-width: 860px) { main { grid-template-columns: 1fr; } }
+    #stage { width:100%; height:520px; background:#0b0f24; border:1px solid #263056; border-radius:14px; display:block; }
+    .side { padding:10px; background:#0b1026; border:1px solid #263056; border-radius:14px; }
+    .stat { display:flex; justify-content:space-between; margin:6px 0; font-variant-numeric: tabular-nums; }
+    .kbd { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace; padding:2px 6px; border:1px solid #334155; border-bottom-width:3px; border-radius:6px; background:#0f172a; }
+    footer { padding:10px 14px 16px; border-top:1px solid #263056; font-size:13px; color:#9ca3af; }
+    .touch { display:flex; gap:8px; margin-top:10px; }
+    .touch button { flex:1; padding:12px; }
+    .hint { color:#9ca3af; font-size:12px; line-height:1.3; }
+    .badge { display:inline-block; padding:2px 8px; border:1px solid #334155; background:#0b1026; border-radius:999px; font-size:12px; color:#cbd5e1; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <header>
+        <h1>Dodger — 避開掉落方塊 <span class="badge">HTML + Canvas + JS</span></h1>
+        <div class="controls">
+          <button id="startBtn" class="primary">開始 ⏵</button>
+          <button id="pauseBtn">暫停 ⏸</button>
+          <button id="resetBtn" class="danger">重來 ⟲</button>
+        </div>
+      </header>
+      <main>
+        <canvas id="stage" width="560" height="520"></canvas>
+        <aside class="side">
+          <div class="stat"><span>分數</span><strong id="score">0</strong></div>
+          <div class="stat"><span>最佳</span><strong id="best">0</strong></div>
+          <div class="stat"><span>速度倍率</span><strong id="level">1.00×</strong></div>
+          <hr style="border-color:#263056;border-top:none; margin:10px 0;" />
+          <div>
+            <div class="hint">操作方式</div>
+            <p style="margin:6px 0 12px">鍵盤 <span class="kbd">←</span>/<span class="kbd">→</span> 移動，<span class="kbd">Space</span> 暫停/繼續。</p>
+            <div class="hint">手機也可玩</div>
+            <div class="touch">
+              <button id="leftBtn">⬅️ 左</button>
+              <button id="rightBtn">右 ➡️</button>
+            </div>
+          </div>
+          <hr style="border-color:#263056;border-top:none; margin:12px 0;" />
+          <div class="hint">
+            小挑戰（可自行加功能）：
+            <ul>
+              <li>每 30 秒提高掉落速度</li>
+              <li>吃到 <span style="color:var(--good)">綠色球</span> 加分、<span style="color:var(--bad)">紅色方塊</span> 扣血</li>
+              <li>把最佳分數存在 localStorage</li>
+            </ul>
+          </div>
+        </aside>
+      </main>
+      <footer>
+        Made for Sera • 教學版：程式都寫在一檔，方便理解。之後我們可以一起重構成模組化架構。
+      </footer>
+    </div>
+  </div>
+
+  <script>
+    // === Utility ===
+    const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+    const rand = (a, b) => Math.random() * (b - a) + a;
+    const aabb = (r1, r2) => !(r1.x > r2.x + r2.w || r1.x + r1.w < r2.x || r1.y > r2.y + r2.h || r1.y + r1.h < r2.y);
+
+    // === Game State ===
+    const canvas = document.getElementById('stage');
+    const ctx = canvas.getContext('2d');
+    const W = canvas.width, H = canvas.height;
+
+    const state = {
+      running: false,
+      paused: false,
+      t0: 0,
+      lastSpawn: 0,
+      spawnEvery: 900, // ms
+      speed: 2.2,
+      score: 0,
+      best: Number(localStorage.getItem('dodgerBest') || 0),
+      level: 1,
+      obstacles: [],
+      particles: [],
+      inputs: { left:false, right:false },
+      player: { x: W/2 - 20, y: H - 60, w: 40, h: 40, speed: 5 },
+    };
+
+    // DOM
+    const scoreEl = document.getElementById('score');
+    const bestEl = document.getElementById('best');
+    const levelEl = document.getElementById('level');
+    bestEl.textContent = state.best;
+
+    // === Input ===
+    document.addEventListener('keydown', (e)=>{
+      if (e.key === 'ArrowLeft') state.inputs.left = true;
+      if (e.key === 'ArrowRight') state.inputs.right = true;
+      if (e.code === 'Space') togglePause();
+    });
+    document.addEventListener('keyup', (e)=>{
+      if (e.key === 'ArrowLeft') state.inputs.left = false;
+      if (e.key === 'ArrowRight') state.inputs.right = false;
+    });
+
+    // Touch buttons
+    const leftBtn = document.getElementById('leftBtn');
+    const rightBtn = document.getElementById('rightBtn');
+    const hold = (btn, dir) => {
+      const on = ()=> state.inputs[dir] = true;
+      const off = ()=> state.inputs[dir] = false;
+      btn.addEventListener('pointerdown', on);
+      btn.addEventListener('pointerup', off);
+      btn.addEventListener('pointerleave', off);
+      btn.addEventListener('pointercancel', off);
+    };
+    hold(leftBtn, 'left'); hold(rightBtn, 'right');
+
+    // === Obstacles & Particles ===
+    function spawnObstacle() {
+      const size = rand(24, 46);
+      const x = rand(8, W - size - 8);
+      const speed = state.speed * rand(0.9, 1.3);
+      const bad = Math.random() < 0.85; // 大部分是壞方塊
+      state.obstacles.push({ x, y: -size, w: size, h: size, vy: speed, bad, hue: bad ? 350 : 140 });
+    }
+
+    function explode(x, y, hue) {
+      for (let i=0;i<12;i++) {
+        state.particles.push({ x, y, vx: rand(-2,2), vy: rand(-2,2), life: 40 + Math.random()*20, hue });
+      }
+    }
+
+    // === Game Loop ===
+    let raf = 0;
+    function start() {
+      if (state.running) return; 
+      reset(false);
+      state.running = true; state.paused = false; state.t0 = performance.now(); state.lastSpawn = 0;
+      loop(state.t0);
+    }
+
+    function togglePause() {
+      if (!state.running) return;
+      state.paused = !state.paused;
+      if (!state.paused) loop(performance.now());
+      drawOverlay(state.paused ? '已暫停' : '');
+    }
+
+    function reset(hard=true) {
+      state.obstacles.length = 0; state.particles.length = 0;
+      state.player.x = W/2 - state.player.w/2;
+      state.score = 0; state.speed = 2.2; state.spawnEvery = 900; state.level = 1;
+      state.running = !hard && state.running; state.paused = false;
+      scoreEl.textContent = '0'; levelEl.textContent = '1.00×';
+      draw(); drawOverlay('按「開始」開玩！');
+    }
+
+    function loop(t) {
+      if (!state.running || state.paused) { cancelAnimationFrame(raf); return; }
+      const dt = t - state.t0; // elapsed ms since start
+
+      // difficulty ramp
+      state.speed = 2.2 + Math.min(3.5, Math.floor(dt/15000) * 0.6); // 每15秒加快
+      state.spawnEvery = 900 - Math.min(500, Math.floor(dt/12000) * 60);
+      state.level = (state.speed/2.2).toFixed(2);
+      levelEl.textContent = state.level + '×';
+
+      // spawn
+      if (dt - state.lastSpawn > state.spawnEvery) { state.lastSpawn = dt; spawnObstacle(); }
+
+      update();
+      draw();
+      raf = requestAnimationFrame(loop);
+    }
+
+    function update() {
+      // move player
+      const p = state.player;
+      if (state.inputs.left) p.x -= p.speed;
+      if (state.inputs.right) p.x += p.speed;
+      p.x = clamp(p.x, 4, W - p.w - 4);
+
+      // obstacles
+      for (let i = state.obstacles.length - 1; i >= 0; i--) {
+        const o = state.obstacles[i];
+        o.y += o.vy;
+        if (o.y > H + 60) { state.obstacles.splice(i,1); continue; }
+        // collide
+        if (aabb({x:p.x,y:p.y,w:p.w,h:p.h},{x:o.x,y:o.y,w:o.w,h:o.h})) {
+          explode(p.x+p.w/2, p.y, o.hue);
+          if (o.bad) return gameOver(); else { state.score += 50; scoreEl.textContent = state.score; state.obstacles.splice(i,1); }
+        }
+      }
+
+      // particles
+      for (let i = state.particles.length - 1; i >= 0; i--) {
+        const m = state.particles[i];
+        m.x += m.vx; m.y += m.vy; m.life -= 1;
+        if (m.life <= 0) state.particles.splice(i,1);
+      }
+
+      // score over time
+      state.score += 1; scoreEl.textContent = state.score;
+    }
+
+    function gameOver() {
+      state.running = false; cancelAnimationFrame(raf);
+      if (state.score > state.best) { state.best = state.score; localStorage.setItem('dodgerBest', state.best); bestEl.textContent = state.best; }
+      draw();
+      drawOverlay('Game Over');
+    }
+
+    function draw() {
+      const grd = ctx.createLinearGradient(0,0,0,H);
+      grd.addColorStop(0,'#0b0f24'); grd.addColorStop(1,'#0a0d1f');
+      ctx.fillStyle = grd; ctx.fillRect(0,0,W,H);
+
+      // player
+      const p = state.player;
+      ctx.fillStyle = '#7dd3fc';
+      roundRect(ctx, p.x, p.y, p.w, p.h, 8);
+
+      // obstacles
+      for (const o of state.obstacles) {
+        ctx.fillStyle = `hsl(${o.hue} 85% 60%)`;
+        roundRect(ctx, o.x, o.y, o.w, o.h, 8);
+      }
+
+      // particles
+      for (const m of state.particles) {
+        ctx.fillStyle = `hsl(${m.hue} 90% 65% / ${m.life/60})`;
+        ctx.fillRect(m.x, m.y, 2, 2);
+      }
+
+      // floor line
+      ctx.strokeStyle = '#263056'; ctx.beginPath(); ctx.moveTo(0, H-10); ctx.lineTo(W, H-10); ctx.stroke();
+    }
+
+    function drawOverlay(text) {
+      if (!text) return; 
+      ctx.save();
+      ctx.fillStyle = 'rgba(0,0,0,.45)'; ctx.fillRect(0,0,W,H);
+      ctx.fillStyle = '#e5e7eb';
+      ctx.font = 'bold 32px ui-sans-serif, system-ui';
+      ctx.textAlign = 'center'; ctx.fillText(text, W/2, H/2);
+      ctx.restore();
+    }
+
+    function roundRect(ctx, x, y, w, h, r) {
+      ctx.beginPath();
+      ctx.moveTo(x+r, y);
+      ctx.lineTo(x+w-r, y);
+      ctx.quadraticCurveTo(x+w, y, x+w, y+r);
+      ctx.lineTo(x+w, y+h-r);
+      ctx.quadraticCurveTo(x+w, y+h, x+w-r, y+h);
+      ctx.lineTo(x+r, y+h);
+      ctx.quadraticCurveTo(x, y+h, x, y+h-r);
+      ctx.lineTo(x, y+r);
+      ctx.quadraticCurveTo(x, y, x+r, y);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // Buttons
+    document.getElementById('startBtn').addEventListener('click', start);
+    document.getElementById('pauseBtn').addEventListener('click', togglePause);
+    document.getElementById('resetBtn').addEventListener('click', ()=> reset());
+
+    // initial screen
+    reset(false);
+  </script>
+</body>
+</html>
